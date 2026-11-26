@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import os
 from pathlib import Path
 import re
 
@@ -80,7 +81,11 @@ def read_stored_dose(plan: Plan, case_dir: Path) -> StoredDose:
         if node is None:
             raise FormatError("A selected treatment beam has no stored algorithm dose")
         verified_builds = {("iPlan RT Dose 4.5.5", "137"), ("iPlan RT Dose 4.5.6", "145")}
-        if (node.get("productName"), node.get("buildNumber")) not in verified_builds:
+        # Experimentell (AKN_VS, 26.11.2026): iPlan 4.5.4/Build 133 nur mit IPLAN_DICOM_EXPERIMENTAL_454=1; gleiche Dekodierung und
+        # Prüfsummenprüfung wie 4.5.5, aber ohne Referenzexport-Vergleich – Ergebnisse als „experimentell“ kennzeichnen.
+        experimental_builds = {("iPlan RT Dose 4.5.4", "133")} if os.environ.get("IPLAN_DICOM_EXPERIMENTAL_454") == "1" else set()
+        build = (node.get("productName"), node.get("buildNumber"))
+        if build not in verified_builds and build not in experimental_builds:
             raise FormatError("Stored-dose software version has not been verified")
         versions.add(node.get("productName", "unspecified"))
         try:

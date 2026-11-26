@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Mapping
 import xml.etree.ElementTree as ET
 
+import os
 import numpy as np
 from PIL import Image
 from pydicom.dataset import Dataset
@@ -108,10 +109,14 @@ def checked_center_matrix(node: ET.Element, header: Dataset) -> np.ndarray:
         raise FormatError("Image dimensions disagree with original DICOM")
     expected_origin = ipp + iop[:3] * spacing[1] * (width - 1)
     expected_x, expected_y = -iop[:3] * spacing[1], iop[3:] * spacing[0]
-    for x, y in ((0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1)):
-        actual = matrix[:3, 3] + matrix[:3, 0] * x + matrix[:3, 1] * y
-        expected = expected_origin + expected_x * x + expected_y * y
-        if np.linalg.norm(actual - expected) > 0.002:
+    corners = ((0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1))
+    actual = [matrix[:3, 3] + matrix[:3, 0] * x + matrix[:3, 1] * y for x, y in corners]
+    if any(np.linalg.norm(a - (expected_origin + expected_x * x + expected_y * y)) > 0.002 for a, (x, y) in zip(actual, corners)):
+        # Experimentell (AKN_VS 26.11.2026): nicht-axiale (z. B. sagittale MPR-)Serien legt iPlan ohne die axiale Spiegelung ab.
+        # Zulassen nur, wenn die ungespiegelte DICOM-Geometrie an allen vier Ecken auf 0,002 mm übereinstimmt.
+        unmirrored_ok = all(np.linalg.norm(a - (ipp + iop[:3] * spacing[1] * x + iop[3:] * spacing[0] * y)) <= 0.002
+                            for a, (x, y) in zip(actual, corners))
+        if not (os.environ.get("IPLAN_DICOM_EXPERIMENTAL_AKN") == "1" and unmirrored_ok):
             raise FormatError("XBrain and original DICOM geometry disagree")
     return matrix
 
@@ -196,22 +201,41 @@ def load_image_volume(series: ET.Element, directory: Path, dicom_headers: Mappin
     if len(metadata) != 1:
         raise FormatError("Series has varying modality or intensity calibration")
     origins = np.array([matrix[:3, 3] for matrix in matrices])
+    experimental = os.environ.get("IPLAN_DICOM_EXPERIMENTAL_AKN") == "1"
+    # Experimentell (AKN_VS 26.11.2026): höchstens zwei abweichend orientierte Einzelschichten (z. B. eingebettete sagittale
+    # Übersicht in einer axialen MPR-Serie) bestimmen die Gittergeometrie nicht; sie behalten ihre eigene Matrix und ihren Index.
+    keys = [tuple(np.round(m[:3, :2].ravel(), 6)) for m in matrices]
+    major = max(set(keys), key=keys.count)
+    regular = [i for i, k in enumerate(keys) if k == major]
+    if len(regular) != len(matrices) and not (experimental and len(matrices) - len(regular) <= 2 and len(regular) >= 2):
+        raise FormatError("Image series orientation varies")
     # Individual header positions are rounded. A median of rounded adjacent
     # differences accumulates directional rounding bias across a long series.
-    step = (origins[-1] - origins[0]) / (len(origins) - 1)
+    step = (origins[regular[-1]] - origins[regular[0]]) / (regular[-1] - regular[0])
     if np.linalg.norm(step) <= 1e-6:
         raise FormatError("Image slices have zero spacing")
-    affine = matrices[0].copy()
+    affine = matrices[regular[0]].copy()
+    affine[:3, 3] = origins[regular[0]] - regular[0] * step
     affine[:3, 2] = step
+    uniform = len(regular) == len(matrices)
     for index, matrix in enumerate(matrices):
-        if not np.allclose(matrix[:3, :2], affine[:3, :2], atol=1e-6, rtol=0):
-            raise FormatError("Image series orientation varies")
-        if np.linalg.norm(origins[index] - origins[0] - index * step) > 0.002:
-            raise FormatError("Image series is not uniformly spaced")
+        if index not in regular:
+            continue
+        if np.linalg.norm(origins[index] - affine[:3, 3] - index * step) > 0.002:
+            # Experimentell (AKN_VS 26.11.2026): verschachtelte Serien behalten ihre Reihenfolge (SliceSet referenziert imageIndex)
+            # und werden über die Einzelmatrizen je Schicht abgebildet statt abgelehnt.
+            if not os.environ.get("IPLAN_DICOM_EXPERIMENTAL_AKN") == "1":
+                raise FormatError("Image series is not uniformly spaced")
+            uniform = False
     modality, slope, intercept, _, _ = metadata.pop()
     validate_source_headers(headers, modality)
+    if not uniform and experimental:
+        # Abweichend orientierte Einzelschichten mit anderer Bildgröße: Platzhalter (Nullen) in Gittergröße, damit die imageIndex-
+        # Zuordnung des SliceSet erhalten bleibt. Wird so eine Schicht vom Plan benutzt, stoppt load_slice_set (Bildgröße/Pixelmaß).
+        shape = arrays[regular[0]].shape
+        arrays = [a if a.shape == shape else np.zeros(shape, a.dtype) for a in arrays]
     return ImageVolume(np.stack(arrays), affine, RAW_TO_PATIENT.copy(), tuple(headers), modality,
-                       slope, intercept, series.get("uId", ""), tuple(matrices))
+                       slope, intercept, series.get("uId", ""), tuple(matrices), uniform)
 
 
 def load_slice_set(slice_set: ET.Element, directory: Path, case_dir: Path,
