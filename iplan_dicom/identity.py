@@ -10,6 +10,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
+import os
 import unicodedata
 import xml.etree.ElementTree as ET
 
@@ -122,7 +123,16 @@ class NativeImageGraph:
         # All original planes must agree, including the canonical CT planes.
         expected = _demographics(canonical.headers[0])
         if any(_demographics(h) != expected for h in (*canonical.headers, *image.headers)):
-            raise FormatError('Source image identity review required')
+            # Experimentell (AKN_VS 26.11.2026): unterschiedliche Namensschreibweise (Umlaut/Format) zulassen, wenn Geburtsdatum und
+            # Geschlecht exakt gleich sind und der Nachname nach Vereinfachung übereinstimmt.
+            def loose(h):
+                n, d, x = _demographics(h)
+                n = unicodedata.normalize('NFKD', n.replace('ä', 'ae').replace('ö', 'oe').replace('ü', 'ue').replace('ß', 'ss'))
+                n = ''.join(c for c in n if c.isalpha() or c in '^ ')
+                return n.split('^')[0].replace(' ', ''), d, x
+            ok = os.environ.get("IPLAN_DICOM_EXPERIMENTAL_AKN") == "1" and len({loose(h) for h in (*canonical.headers, *image.headers)}) == 1
+            if not ok:
+                raise FormatError('Source image identity review required')
         if not identities_differ:
             return image
         copied = []

@@ -5,6 +5,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import os
 import numpy as np
 from pydicom.dataset import Dataset
 from pydicom.sequence import Sequence
@@ -153,7 +154,7 @@ def structure_dataset(ctx: DicomContext, rois: list[ROI], images: list[Dataset])
         definition = Dataset()
         definition.ROINumber = number
         definition.ReferencedFrameOfReferenceUID = ctx.frame_uid
-        definition.ROIName = roi.name
+        definition.ROIName = (roi.name.replace('\\', '/').strip()[:64] if os.environ.get("IPLAN_DICOM_EXPERIMENTAL_AKN") == "1" else roi.name)  # experimentell: LO-tauglich
         definition.ROIGenerationAlgorithm = 'AUTOMATIC'
         definition.ROIGenerationDescription = 'Polygon extraction from stored voxel mask'
         ds.StructureSetROISequence.append(definition)

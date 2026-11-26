@@ -6,6 +6,7 @@ from pathlib import Path
 from datetime import datetime
 from typing import Callable
 import json
+import os
 import uuid
 
 import numpy as np
@@ -72,15 +73,20 @@ def load_headers(case_dir: Path) -> dict:
             return pydicom.dcmread(path, stop_before_pixels=True)
         except Exception:
             raise FormatError('An original DICOM header could not be read') from None
+    paths = list(Path(case_dir).rglob('*.dcm'))
     with ThreadPoolExecutor(max_workers=6) as pool:
-        datasets = list(pool.map(read, Path(case_dir).rglob('*.dcm')))
-    headers = {}
-    for ds in datasets:
+        datasets = list(pool.map(read, paths))
+    headers, quelle = {}, {}
+    for path, ds in zip(paths, datasets):
         uid = str(ds.get('SOPInstanceUID', ''))
         if not uid:
             raise FormatError('Original image header has no SOP instance identifier')
         if uid in headers:
+            # Experimentell (AKN_VS 26.11.2026): byte-identische Kopien derselben Datei zusammenfassen; alles andere bleibt ein Stopp.
+            if os.environ.get("IPLAN_DICOM_EXPERIMENTAL_AKN") == "1" and Path(quelle[uid]).read_bytes() == Path(path).read_bytes():
+                continue
             raise FormatError('Duplicate original image identifiers require explicit reconciliation')
+        quelle[uid] = path
         headers[uid] = ds
     if not headers:
         raise FormatError('No original DICOM image headers are available')

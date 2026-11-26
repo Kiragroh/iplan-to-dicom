@@ -121,6 +121,26 @@ system.
   references and matching nonempty normalized name, birth date and sex.
   Conflicts stop the export for review.
 
+### Experimental opt-in switches
+
+Off by default; without these environment variables every guard above behaves unchanged. They were added for a
+retrospective research cohort (vestibular schwannoma, iPlan 2017–2020) and are **not** verified against a
+manufacturer reference export. Mark results produced with them as experimental.
+
+| Variable | Relaxation | Still stops on |
+|---|---|---|
+| `IPLAN_DICOM_EXPERIMENTAL_454=1` | Stored dose from iPlan RT Dose 4.5.4 / build 133 (same decoding and checksum path as 4.5.5) | any other build, checksum or grid mismatch |
+| `IPLAN_DICOM_EXPERIMENTAL_AKN=1` | Patient-name spelling variants between CT and MR (umlaut/case/format) when birth date and sex match exactly and the simplified surname is equal | different surname, birth date or sex |
+| | Byte-identical copies of the same SOP instance in a case folder are merged | duplicate UIDs with different content |
+| | Interleaved original image series and up to two embedded differently oriented planes (e.g. a sagittal localizer in an axial MPR series): planes keep their order and individual matrices; non-matching planes become zero placeholders so `imageIndex` references stay valid | a SliceSet that uses such a plane (dimension/pixel-scale checks) |
+| | Non-axial series stored by iPlan without the axial x-mirroring, accepted only if the unmirrored DICOM geometry matches all four corners within 0.002 mm | any other geometry disagreement |
+| | ROI names trimmed, backslash replaced, ≤ 64 characters (DICOM LO) | — |
+
+In the cohort these switches were checked for plausibility only: maximum dose per fraction versus the plan's 100 % value
+(0.98–1.01 for 1/5 fractions, 1.10 for 30 fractions, identical to verified 4.5.5 cases) and PTV D50 versus prescription.
+Structure volumes reconstructed from iPlan contours differed from the planning-system values (GTV about −7 %), so
+volume-dependent metrics should not be taken from these exports without review.
+
 The input parser is deliberately conservative. Other versions, patient positions,
 machines, algorithms and source variants are not implied to be supported by the
 availability of an installer. Original software and license files are not
